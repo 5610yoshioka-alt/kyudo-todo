@@ -8,10 +8,48 @@
   table { width: 100%; border-collapse: collapse; }
   th, td { border: 1px solid #999; padding: 8px; }
 </style>
+
 <h1>弓道部 仕事分担</h1>
-<button>大会A</button> <button>大会B</button> <button>＋大会を追加</button>
-<table>
-  <tr><th>完了</th><th>やること</th><th>締切</th><th>担当</th></tr>
-  <tr><td><input type="checkbox"></td><td>参加申込</td><td>1/15</td><td>担当A</td></tr>
-</table>
+<p id="user">ログインしていません</p>
+<button id="login">Googleでログイン</button>
+<button id="logout" hidden>ログアウト</button>
+
+<div id="app" hidden>
+  <p><button>大会A</button> <button>大会B</button> <button>＋大会を追加</button></p>
+  <table>
+    <tr><th>完了</th><th>やること</th><th>締切</th><th>担当</th></tr>
+    <tr><td><input type="checkbox"></td><td>参加申込</td><td>1/15</td><td>担当A</td></tr>
+  </table>
+</div>
+
+<script type="module">
+  import { initializeApp } from "https://www.gstatic.com/firebasejs/12.0.0/firebase-app.js";
+  import { getAuth, GoogleAuthProvider, signInWithPopup, signOut, onAuthStateChanged }
+    from "https://www.gstatic.com/firebasejs/12.0.0/firebase-auth.js";
+
+  const firebaseConfig = {
+    apiKey: "AIzaSyBFe_F_eDc8EvYrh97cWVDG9TgxhPka-Gg",
+    authDomain: "gu-kyudo-tasks-18b13.firebaseapp.com",
+    projectId: "gu-kyudo-tasks-18b13",
+    storageBucket: "gu-kyudo-tasks-18b13.firebasestorage.app",
+    messagingSenderId: "671409158707",
+    appId: "1:671409158707:web:274c04b8b6706140404146"
+  };
+
+  const auth = getAuth(initializeApp(firebaseConfig));
+  const $ = (id) => document.getElementById(id);
+
+  $("login").onclick = () =>
+    signInWithPopup(auth, new GoogleAuthProvider())
+      .catch((e) => alert("ログインできませんでした：" + e.code));
+
+  $("logout").onclick = () => signOut(auth);
+
+  onAuthStateChanged(auth, (user) => {
+    $("user").textContent = user ? user.displayName + " さん" : "ログインしていません";
+    $("login").hidden = !!user;
+    $("logout").hidden = !user;
+    $("app").hidden = !user;
+  });
+</script>
 </html>
