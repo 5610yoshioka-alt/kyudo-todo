@@ -69,4 +69,106 @@
     current = id;
     rows.clear();
     $("list").replaceChildren();
-    $("detail").
+    $("detail").hidden = !id;
+    drawTabs();
+    if (!id) return;
+    stopTodos = onSnapshot(query(todosOf(id), orderBy("created")), (snap) => {
+      const ids = new Set(snap.docs.map((d) => d.id));
+      rows.forEach((row, key) => {
+        if (!ids.has(key)) { row.tr.remove(); rows.delete(key); }
+      });
+      snap.docs.forEach(drawRow);
+    }, showError);
+  }
+
+  function drawTabs() {
+    $("tabs").replaceChildren(...comps.map((c) => {
+      const b = document.createElement("button");
+      b.textContent = c.name;
+      b.className = c.id === current ? "active" : "";
+      b.onclick = () => select(c.id);
+      return b;
+    }));
+  }
+
+  function drawRow(d) {
+    let row = rows.get(d.id);
+    if (!row) {
+      const tr = document.createElement("tr");
+      const ref = d.ref;
+      const make = (key, type, cls) => {
+        const input = document.createElement("input");
+        input.type = type;
+        input.className = cls;
+        input.onchange = () =>
+          updateDoc(ref, { [key]: type === "checkbox" ? input.checked : input.value });
+        tr.insertCell().append(input);
+        return input;
+      };
+      row = {
+        tr,
+        done: make("done", "checkbox", ""),
+        title: make("title", "text", "title"),
+        due: make("due", "date", ""),
+        who: make("who", "text", "who")
+      };
+      const del = document.createElement("button");
+      del.textContent = "削除";
+      del.onclick = () => { if (confirm("このToDoを削除しますか？")) deleteDoc(ref); };
+      tr.insertCell().append(del);
+      $("list").append(tr);
+      rows.set(d.id, row);
+    }
+    const data = d.data();
+    row.done.checked = data.done;
+    for (const key of ["title", "due", "who"]) {
+      if (document.activeElement !== row[key]) row[key].value = data[key];
+    }
+  }
+
+  $("addComp").onclick = async () => {
+    const name = prompt("大会名を入力してください");
+    if (!name) return;
+    const ref = await addDoc(collection(db, "competitions"), { name, created: Date.now() });
+    select(ref.id);
+  };
+
+  $("renameComp").onclick = () => {
+    const name = prompt("新しい大会名", comps.find((c) => c.id === current).name);
+    if (name) updateDoc(doc(db, "competitions", current), { name });
+  };
+
+  $("deleteComp").onclick = async () => {
+    const id = current;
+    if (!confirm("この大会とToDoをすべて削除しますか？")) return;
+    const snap = await getDocs(todosOf(id));
+    await Promise.all(snap.docs.map((d) => deleteDoc(d.ref)));
+    await deleteDoc(doc(db, "competitions", id));
+  };
+
+  $("addTodo").onclick = () =>
+    addDoc(todosOf(current), { title: "", due: "", who: "", done: false, created: Date.now() });
+
+  $("login").onclick = () =>
+    signInWithPopup(auth, new GoogleAuthProvider())
+      .catch((e) => alert("ログインできませんでした：" + e.code));
+  $("logout").onclick = () => signOut(auth);
+
+  onAuthStateChanged(auth, (user) => {
+    $("user").textContent = user ? user.displayName + " さん" : "ログインしていません";
+    $("login").hidden = !!user;
+    $("logout").hidden = !user;
+    $("app").hidden = !user;
+    if (stopComps) stopComps();
+    stopComps = null;
+    comps = [];
+    select(null);
+    if (!user) return;
+    stopComps = onSnapshot(query(collection(db, "competitions"), orderBy("created")), (snap) => {
+      comps = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      if (comps.some((c) => c.id === current)) drawTabs();
+      else select(comps[0]?.id ?? null);
+    }, showError);
+  });
+</script>
+</html>
