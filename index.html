@@ -21,9 +21,9 @@
 <button id="logout" hidden>ログアウト</button>
 
 <div id="app" hidden>
-  <p><span id="tabs"></span> <button id="addComp">＋大会を追加</button></p>
+  <p><span id="tabs"></span> <button id="addComp">＋仕事を追加</button></p>
   <div id="detail" hidden>
-    <p><button id="renameComp">大会名を変更</button> <button id="deleteComp">大会を削除</button></p>
+    <p><button id="renameComp">仕事名を変更</button> <button id="deleteComp">仕事を削除</button></p>
     <div class="scroll">
       <table>
         <thead><tr><th>完了</th><th>やること</th><th>締切</th><th>担当</th><th></th></tr></thead>
@@ -127,20 +127,20 @@
   }
 
   $("addComp").onclick = async () => {
-    const name = prompt("大会名を入力してください");
+    const name = prompt("仕事名を入力してください");
     if (!name) return;
     const ref = await addDoc(collection(db, "competitions"), { name, created: Date.now() });
     select(ref.id);
   };
 
   $("renameComp").onclick = () => {
-    const name = prompt("新しい大会名", comps.find((c) => c.id === current).name);
+    const name = prompt("新しい仕事名", comps.find((c) => c.id === current).name);
     if (name) updateDoc(doc(db, "competitions", current), { name });
   };
 
   $("deleteComp").onclick = async () => {
     const id = current;
-    if (!confirm("この大会とToDoをすべて削除しますか？")) return;
+    if (!confirm("この仕事とToDoをすべて削除しますか？")) return;
     const snap = await getDocs(todosOf(id));
     await Promise.all(snap.docs.map((d) => deleteDoc(d.ref)));
     await deleteDoc(doc(db, "competitions", id));
