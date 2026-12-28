@@ -8,14 +8,87 @@
 <meta name="theme-color" content="#224466">
 <style>
   body { font-family: sans-serif; margin: 16px; }
-  button, input { font-size: 16px; padding: 6px; }
+  button, input, select { font-size: 16px; padding: 6px; }
   .scroll { overflow-x: auto; }
   table { width: 100%; border-collapse: collapse; margin-bottom: 8px; }
   th, td { border: 1px solid #999; padding: 4px; text-align: center; }
   td input:not([type=checkbox]) { width: 100%; box-sizing: border-box; border: 0; background: transparent; }
   .title { min-width: 160px; }
   .who { min-width: 90px; }
-  .active { background: #246; color: white; }
+  .active { background: #246; color: white; border-color: #246; }
+
+  /* 1月〜12月グリッド＋その他枠 */
+  .month-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 10px;
+    margin-bottom: 12px;
+  }
+  @media (max-width: 640px) {
+    .month-grid { grid-template-columns: repeat(2, 1fr); }
+  }
+  .bucket-box {
+    border: 1.5px solid #666;
+    border-radius: 6px;
+    padding: 8px;
+    min-height: 76px;
+    background: #fff;
+  }
+  .bucket-box.other-box {
+    background: #f8f9fb;
+    margin-bottom: 12px;
+  }
+  .bucket-box.drag-over {
+    outline: 2px dashed #246;
+    background: #eef4fa;
+  }
+  .bucket-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-weight: bold;
+    font-size: 14px;
+    color: #224466;
+    margin-bottom: 6px;
+    border-bottom: 1px solid #e0e4ea;
+    padding-bottom: 3px;
+  }
+  .bucket-add {
+    font-size: 12px;
+    padding: 1px 6px;
+    cursor: pointer;
+  }
+  .bucket-items {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .comp-btn {
+    font-size: 14px;
+    padding: 5px 10px;
+    cursor: pointer;
+    border: 1px solid #888;
+    border-radius: 4px;
+    background: #f2f4f7;
+  }
+  .comp-btn.active {
+    background: #246;
+    color: #fff;
+    border-color: #246;
+  }
+
+  /* 仕事操作バー */
+  .comp-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    padding: 10px;
+    margin-bottom: 10px;
+    background: #f4f7fa;
+    border: 1px solid #ccc;
+    border-radius: 6px;
+  }
 
   /* 親ToDoとサブタスクの視覚的区別 */
   tr.todo-row { background: #fff; font-weight: bold; }
@@ -32,7 +105,7 @@
     padding: 12px;
     border: 1px solid #999;
     border-radius: 6px;
-    background: #fafBFD;
+    background: #fafbfd;
   }
   .files-box h2 { font-size: 18px; margin: 0 0 8px; }
   .file-form {
@@ -73,9 +146,46 @@
 <button id="logout" hidden>ログアウト</button>
 
 <div id="app" hidden>
-  <p><span id="tabs"></span> <button id="addComp">＋仕事を追加</button></p>
+  <p><button id="addComp">＋仕事を追加</button></p>
+
+  <!-- 1月〜12月の月別枠 -->
+  <div id="monthGrid" class="month-grid"></div>
+
+  <!-- 季節感のない仕事・通年業務の枠 -->
+  <div id="otherBox" class="bucket-box other-box">
+    <div class="bucket-header">
+      <span>その他（季節感のない仕事・通年）</span>
+      <button type="button" class="bucket-add" id="addOtherComp">＋追加</button>
+    </div>
+    <div id="otherItems" class="bucket-items"></div>
+  </div>
+
   <div id="detail" hidden>
-    <p><button id="renameComp">仕事名を変更</button> <button id="deleteComp">仕事を削除</button></p>
+    <div class="comp-controls">
+      <strong id="currentCompTitle"></strong>
+      <label>区分:
+        <select id="moveMonth">
+          <option value="0">その他（通年）</option>
+          <option value="1">1月</option>
+          <option value="2">2月</option>
+          <option value="3">3月</option>
+          <option value="4">4月</option>
+          <option value="5">5月</option>
+          <option value="6">6月</option>
+          <option value="7">7月</option>
+          <option value="8">8月</option>
+          <option value="9">9月</option>
+          <option value="10">10月</option>
+          <option value="11">11月</option>
+          <option value="12">12月</option>
+        </select>
+      </label>
+      <button type="button" id="movePrev">← 前へ</button>
+      <button type="button" id="moveNext">後へ →</button>
+      <button type="button" id="renameComp">仕事名を変更</button>
+      <button type="button" id="deleteComp">仕事を削除</button>
+    </div>
+
     <div class="scroll">
       <table>
         <thead><tr><th>完了</th><th>やること</th><th>締切</th><th>担当</th><th>操作</th></tr></thead>
@@ -116,7 +226,7 @@
 
   let comps = [], current = null, stopComps = null, stopTodos = null, stopFiles = null;
   let orderedTodoIds = [];
-  // todoId -> { tr, done, title, due, who, stopSubs, subs: Map<subId, subRow>, orderedSubIds: string[] }
+  let draggedCompId = null;
   const rows = new Map();
   const todosOf = (compId) => collection(db, "competitions", compId, "todos");
   const subsOf = (compId, todoId) => collection(db, "competitions", compId, "todos", todoId, "subtasks");
@@ -128,6 +238,24 @@
     alert(e.code === "permission-denied"
       ? "部員名簿に登録されていないアカウントです"
       : "エラー：" + e.code);
+  }
+
+  function normalizeMonth(m) {
+    const n = Number(m);
+    return Number.isInteger(n) && n >= 1 && n <= 12 ? n : 0;
+  }
+
+  function sortCompsList(list) {
+    return [...list].sort((a, b) => {
+      const ao = a.order ?? a.created ?? 0;
+      const bo = b.order ?? b.created ?? 0;
+      if (ao !== bo) return ao - bo;
+      return (a.created ?? 0) - (b.created ?? 0);
+    });
+  }
+
+  function compsInBucket(monthNum) {
+    return sortCompsList(comps.filter((c) => normalizeMonth(c.month) === monthNum));
   }
 
   function isSafeUrl(url) {
@@ -187,6 +315,13 @@
     $("fileList").replaceChildren();
   }
 
+  function updateCompHeader() {
+    const comp = comps.find((c) => c.id === current);
+    if (!comp) return;
+    $("currentCompTitle").textContent = `選択中: ${comp.name}`;
+    $("moveMonth").value = String(normalizeMonth(comp.month));
+  }
+
   function select(id) {
     if (stopTodos) stopTodos();
     if (stopFiles) stopFiles();
@@ -195,8 +330,9 @@
     current = id;
     clearAllRows();
     $("detail").hidden = !id;
-    drawTabs();
+    drawBuckets();
     if (!id) return;
+    updateCompHeader();
 
     stopTodos = onSnapshot(query(todosOf(id), orderBy("created")), (snap) => {
       const sortedDocs = [...snap.docs].sort(compareByDue);
@@ -254,14 +390,114 @@
     }, showError);
   }
 
-  function drawTabs() {
-    $("tabs").replaceChildren(...comps.map((c) => {
-      const b = document.createElement("button");
-      b.textContent = c.name;
-      b.className = c.id === current ? "active" : "";
-      b.onclick = () => select(c.id);
-      return b;
-    }));
+  function makeCompButton(c) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = c.name;
+    b.className = c.id === current ? "comp-btn active" : "comp-btn";
+    b.draggable = true;
+    b.onclick = () => select(c.id);
+
+    b.ondragstart = (e) => {
+      draggedCompId = c.id;
+      e.dataTransfer.effectAllowed = "move";
+    };
+    b.ondragend = () => {
+      draggedCompId = null;
+      document.querySelectorAll(".drag-over").forEach((el) => el.classList.remove("drag-over"));
+    };
+    b.ondragover = (e) => {
+      e.preventDefault();
+    };
+    b.ondrop = async (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (!draggedCompId || draggedCompId === c.id) return;
+      const targetMonth = normalizeMonth(c.month);
+      const bucket = compsInBucket(targetMonth).filter((item) => item.id !== draggedCompId);
+      const targetIdx = bucket.findIndex((item) => item.id === c.id);
+      const moved = comps.find((item) => item.id === draggedCompId);
+      if (!moved) return;
+      bucket.splice(targetIdx, 0, moved);
+      await Promise.all(bucket.map((item, idx) =>
+        updateDoc(doc(db, "competitions", item.id), { month: targetMonth, order: idx })
+      ));
+    };
+    return b;
+  }
+
+  function bindBucketDrop(boxEl, monthNum) {
+    boxEl.ondragover = (e) => {
+      e.preventDefault();
+      boxEl.classList.add("drag-over");
+    };
+    boxEl.ondragleave = () => {
+      boxEl.classList.remove("drag-over");
+    };
+    boxEl.ondrop = async (e) => {
+      e.preventDefault();
+      boxEl.classList.remove("drag-over");
+      if (!draggedCompId) return;
+      const bucket = compsInBucket(monthNum).filter((item) => item.id !== draggedCompId);
+      await updateDoc(doc(db, "competitions", draggedCompId), {
+        month: monthNum,
+        order: bucket.length
+      });
+    };
+  }
+
+  function drawBuckets() {
+    // 1月〜12月の枠を生成
+    const monthBoxes = [];
+    for (let m = 1; m <= 12; m++) {
+      const box = document.createElement("div");
+      box.className = "bucket-box";
+      bindBucketDrop(box, m);
+
+      const header = document.createElement("div");
+      header.className = "bucket-header";
+      const label = document.createElement("span");
+      label.textContent = `${m}月`;
+      const addBtn = document.createElement("button");
+      addBtn.type = "button";
+      addBtn.className = "bucket-add";
+      addBtn.textContent = "＋";
+      addBtn.title = `${m}月に仕事を追加`;
+      addBtn.onclick = () => promptAddComp(m);
+      header.append(label, addBtn);
+
+      const items = document.createElement("div");
+      items.className = "bucket-items";
+      items.append(...compsInBucket(m).map(makeCompButton));
+
+      box.append(header, items);
+      monthBoxes.push(box);
+    }
+    $("monthGrid").replaceChildren(...monthBoxes);
+
+    // その他枠
+    bindBucketDrop($("otherBox"), 0);
+    $("otherItems").replaceChildren(...compsInBucket(0).map(makeCompButton));
+  }
+
+  async function promptAddComp(defaultMonth = null) {
+    const name = prompt("仕事名を入力してください");
+    if (!name || !name.trim()) return;
+
+    let month = defaultMonth;
+    if (month === null) {
+      const mInput = prompt("何月の仕事ですか？（1〜12の数字、季節感がない場合は空欄）", "");
+      if (mInput === null) return;
+      month = normalizeMonth(mInput.trim());
+    }
+    const bucket = compsInBucket(month);
+    const ref = await addDoc(collection(db, "competitions"), {
+      name: name.trim(),
+      month,
+      order: bucket.length,
+      created: Date.now()
+    });
+    select(ref.id);
   }
 
   function makeInputs(tr, ref, isSub) {
@@ -322,7 +558,6 @@
       row = { tr, ...inputs, subs: new Map(), orderedSubIds: [], stopSubs: null };
       rows.set(d.id, row);
 
-      // このToDoに紐づくサブタスクの監視開始
       row.stopSubs = onSnapshot(query(subsOf(compId, d.id), orderBy("created")), (subSnap) => {
         const sortedSubs = [...subSnap.docs].sort(compareByDue);
         const subIds = new Set(sortedSubs.map((sd) => sd.id));
@@ -397,16 +632,39 @@
     $("fileForm").reset();
   };
 
-  $("addComp").onclick = async () => {
-    const name = prompt("仕事名を入力してください");
-    if (!name) return;
-    const ref = await addDoc(collection(db, "competitions"), { name, created: Date.now() });
-    select(ref.id);
+  $("addComp").onclick = () => promptAddComp(null);
+  $("addOtherComp").onclick = () => promptAddComp(0);
+
+  $("moveMonth").onchange = async () => {
+    if (!current) return;
+    const newMonth = normalizeMonth($("moveMonth").value);
+    const bucket = compsInBucket(newMonth).filter((c) => c.id !== current);
+    await updateDoc(doc(db, "competitions", current), {
+      month: newMonth,
+      order: bucket.length
+    });
   };
+
+  async function shiftOrder(delta) {
+    const comp = comps.find((c) => c.id === current);
+    if (!comp) return;
+    const m = normalizeMonth(comp.month);
+    const bucket = compsInBucket(m);
+    const idx = bucket.findIndex((c) => c.id === current);
+    const targetIdx = idx + delta;
+    if (idx < 0 || targetIdx < 0 || targetIdx >= bucket.length) return;
+    [bucket[idx], bucket[targetIdx]] = [bucket[targetIdx], bucket[idx]];
+    await Promise.all(bucket.map((item, i) =>
+      updateDoc(doc(db, "competitions", item.id), { order: i })
+    ));
+  }
+
+  $("movePrev").onclick = () => shiftOrder(-1);
+  $("moveNext").onclick = () => shiftOrder(1);
 
   $("renameComp").onclick = () => {
     const name = prompt("新しい仕事名", comps.find((c) => c.id === current).name);
-    if (name) updateDoc(doc(db, "competitions", current), { name });
+    if (name && name.trim()) updateDoc(doc(db, "competitions", current), { name: name.trim() });
   };
 
   $("deleteComp").onclick = async () => {
@@ -443,8 +701,13 @@
     if (!user) return;
     stopComps = onSnapshot(query(collection(db, "competitions"), orderBy("created")), (snap) => {
       comps = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
-      if (comps.some((c) => c.id === current)) drawTabs();
-      else select(comps[0]?.id ?? null);
+      if (comps.some((c) => c.id === current)) {
+        drawBuckets();
+        updateCompHeader();
+      } else {
+        const first = sortCompsList(comps)[0];
+        select(first?.id ?? null);
+      }
     }, showError);
   });
 </script>
