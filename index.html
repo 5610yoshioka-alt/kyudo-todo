@@ -25,6 +25,46 @@
   tr.done input[type=text] { text-decoration: line-through; color: #888; }
   .ops { white-space: nowrap; }
   .ops button { font-size: 13px; padding: 4px 6px; margin: 0 2px; }
+
+  /* 仕事ごとのファイル掲示スペース */
+  .files-box {
+    margin-top: 20px;
+    padding: 12px;
+    border: 1px solid #999;
+    border-radius: 6px;
+    background: #fafBFD;
+  }
+  .files-box h2 { font-size: 18px; margin: 0 0 8px; }
+  .file-form {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 10px;
+  }
+  .file-form input { flex: 1 1 180px; border: 1px solid #999; border-radius: 4px; background: #fff; }
+  .file-list { list-style: none; padding: 0; margin: 0; }
+  .file-item {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    padding: 8px;
+    border-top: 1px solid #ddd;
+    background: #fff;
+  }
+  .file-badge {
+    display: inline-block;
+    padding: 2px 6px;
+    border-radius: 4px;
+    font-size: 12px;
+    font-weight: bold;
+    color: #fff;
+    background: #555;
+  }
+  .file-badge.word { background: #2b579a; }
+  .file-badge.excel { background: #217346; }
+  .file-meta { color: #666; font-size: 13px; }
+  .file-item button { font-size: 13px; padding: 4px 8px; margin-left: auto; }
 </style>
 
 <h1>弓道部 仕事分担</h1>
@@ -43,6 +83,17 @@
       </table>
     </div>
     <button id="addTodo">＋ToDoを追加</button>
+
+    <section class="files-box">
+      <h2>共有ファイル（Word / Excel など）</h2>
+      <form id="fileForm" class="file-form">
+        <input id="fileName" type="text" placeholder="ファイル名（例：要項.docx / 申込書.xlsx）" required>
+        <input id="fileUrl" type="url" placeholder="共有URL（Googleドライブ / OneDrive 等）" required>
+        <input id="fileNote" type="text" placeholder="メモ（任意）">
+        <button type="submit">掲示する</button>
+      </form>
+      <ul id="fileList" class="file-list"></ul>
+    </section>
   </div>
 </div>
 
@@ -63,12 +114,13 @@
   const db = getFirestore(app);
   const $ = (id) => document.getElementById(id);
 
-  let comps = [], current = null, stopComps = null, stopTodos = null;
+  let comps = [], current = null, stopComps = null, stopTodos = null, stopFiles = null;
   let orderedTodoIds = [];
   // todoId -> { tr, done, title, due, who, stopSubs, subs: Map<subId, subRow>, orderedSubIds: string[] }
   const rows = new Map();
   const todosOf = (compId) => collection(db, "competitions", compId, "todos");
   const subsOf = (compId, todoId) => collection(db, "competitions", compId, "todos", todoId, "subtasks");
+  const filesOf = (compId) => collection(db, "competitions", compId, "files");
 
   window.addEventListener("unhandledrejection", (e) => alert("エラー：" + (e.reason?.code || e.reason)));
 
@@ -76,6 +128,26 @@
     alert(e.code === "permission-denied"
       ? "部員名簿に登録されていないアカウントです"
       : "エラー：" + e.code);
+  }
+
+  function isSafeUrl(url) {
+    try {
+      const u = new URL(url);
+      return u.protocol === "https:" || u.protocol === "http:";
+    } catch {
+      return false;
+    }
+  }
+
+  function detectFileKind(name, url) {
+    const target = `${name} ${url}`.toLowerCase();
+    if (/\.(docx?|dotx?)(\b|$)/.test(target) || target.includes("document")) {
+      return { label: "Word", cls: "word" };
+    }
+    if (/\.(xlsx?|xlsm|csv)(\b|$)/.test(target) || target.includes("spreadsheets")) {
+      return { label: "Excel", cls: "excel" };
+    }
+    return { label: "FILE", cls: "" };
   }
 
   // 締切が近い順（未定は最後、同日・両方未定は作成順）
@@ -112,11 +184,14 @@
     rows.clear();
     orderedTodoIds = [];
     $("list").replaceChildren();
+    $("fileList").replaceChildren();
   }
 
   function select(id) {
     if (stopTodos) stopTodos();
+    if (stopFiles) stopFiles();
     stopTodos = null;
+    stopFiles = null;
     current = id;
     clearAllRows();
     $("detail").hidden = !id;
@@ -138,6 +213,44 @@
       orderedTodoIds = sortedDocs.map((d) => d.id);
       sortedDocs.forEach((d) => drawTodoRow(id, d));
       syncOrder();
+    }, showError);
+
+    stopFiles = onSnapshot(query(filesOf(id), orderBy("created", "desc")), (snap) => {
+      const items = snap.docs.map((d) => {
+        const data = d.data();
+        const kind = detectFileKind(data.name || "", data.url || "");
+        const li = document.createElement("li");
+        li.className = "file-item";
+
+        const badge = document.createElement("span");
+        badge.className = `file-badge ${kind.cls}`;
+        badge.textContent = kind.label;
+
+        const link = document.createElement("a");
+        link.textContent = data.name || "(無題)";
+        if (isSafeUrl(data.url)) {
+          link.href = data.url;
+          link.target = "_blank";
+          link.rel = "noopener noreferrer";
+        }
+
+        const meta = document.createElement("span");
+        meta.className = "file-meta";
+        const parts = [];
+        if (data.note) parts.push(data.note);
+        if (data.by) parts.push(`投稿: ${data.by}`);
+        meta.textContent = parts.join(" / ");
+
+        const del = document.createElement("button");
+        del.textContent = "削除";
+        del.onclick = () => {
+          if (confirm("この共有ファイルを削除しますか？")) deleteDoc(d.ref);
+        };
+
+        li.append(badge, link, meta, del);
+        return li;
+      });
+      $("fileList").replaceChildren(...items);
     }, showError);
   }
 
@@ -264,6 +377,26 @@
     }
   }
 
+  $("fileForm").onsubmit = async (e) => {
+    e.preventDefault();
+    if (!current) return;
+    const name = $("fileName").value.trim();
+    const url = $("fileUrl").value.trim();
+    const note = $("fileNote").value.trim();
+    if (!name || !isSafeUrl(url)) {
+      alert("ファイル名と、http:// または https:// から始まる有効なURLを入力してください。");
+      return;
+    }
+    await addDoc(filesOf(current), {
+      name,
+      url,
+      note,
+      by: auth.currentUser?.displayName || auth.currentUser?.email || "",
+      created: Date.now()
+    });
+    $("fileForm").reset();
+  };
+
   $("addComp").onclick = async () => {
     const name = prompt("仕事名を入力してください");
     if (!name) return;
@@ -278,7 +411,9 @@
 
   $("deleteComp").onclick = async () => {
     const id = current;
-    if (!confirm("この仕事とToDoをすべて削除しますか？")) return;
+    if (!confirm("この仕事とToDo・共有ファイルをすべて削除しますか？")) return;
+    const fileSnap = await getDocs(filesOf(id));
+    await Promise.all(fileSnap.docs.map((fd) => deleteDoc(fd.ref)));
     const todoSnap = await getDocs(todosOf(id));
     for (const td of todoSnap.docs) {
       const subSnap = await getDocs(subsOf(id, td.id));
