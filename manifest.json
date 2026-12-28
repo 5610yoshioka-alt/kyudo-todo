@@ -1,0 +1,11 @@
+{
+  "name": "弓道部 仕事分担",
+  "short_name": "弓道部ToDo",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#224466",
+  "icons": [
+    { "src": "icon.png", "sizes": "512x512", "type": "image/png" }
+  ]
+}
