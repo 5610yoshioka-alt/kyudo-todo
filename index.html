@@ -64,7 +64,8 @@
   const $ = (id) => document.getElementById(id);
 
   let comps = [], current = null, stopComps = null, stopTodos = null;
-  // todoId -> { tr, done, title, due, who, stopSubs, subs: Map<subId, subRow> }
+  let orderedTodoIds = [];
+  // todoId -> { tr, done, title, due, who, stopSubs, subs: Map<subId, subRow>, orderedSubIds: string[] }
   const rows = new Map();
   const todosOf = (compId) => collection(db, "competitions", compId, "todos");
   const subsOf = (compId, todoId) => collection(db, "competitions", compId, "todos", todoId, "subtasks");
@@ -77,11 +78,39 @@
       : "エラー：" + e.code);
   }
 
+  // 締切が近い順（未定は最後、同日・両方未定は作成順）
+  function compareByDue(a, b) {
+    const ad = a.data().due || "";
+    const bd = b.data().due || "";
+    if (ad && bd) {
+      if (ad !== bd) return ad.localeCompare(bd);
+    } else if (ad) {
+      return -1;
+    } else if (bd) {
+      return 1;
+    }
+    return (a.data().created || 0) - (b.data().created || 0);
+  }
+
+  function syncOrder() {
+    const tbody = $("list");
+    orderedTodoIds.forEach((todoId) => {
+      const row = rows.get(todoId);
+      if (!row) return;
+      tbody.appendChild(row.tr);
+      (row.orderedSubIds || []).forEach((subId) => {
+        const sRow = row.subs.get(subId);
+        if (sRow) tbody.appendChild(sRow.tr);
+      });
+    });
+  }
+
   function clearAllRows() {
     rows.forEach((row) => {
       if (row.stopSubs) row.stopSubs();
     });
     rows.clear();
+    orderedTodoIds = [];
     $("list").replaceChildren();
   }
 
@@ -95,7 +124,8 @@
     if (!id) return;
 
     stopTodos = onSnapshot(query(todosOf(id), orderBy("created")), (snap) => {
-      const ids = new Set(snap.docs.map((d) => d.id));
+      const sortedDocs = [...snap.docs].sort(compareByDue);
+      const ids = new Set(sortedDocs.map((d) => d.id));
       rows.forEach((row, key) => {
         if (!ids.has(key)) {
           if (row.stopSubs) row.stopSubs();
@@ -104,7 +134,10 @@
           rows.delete(key);
         }
       });
-      snap.docs.forEach((d) => drawTodoRow(id, d));
+
+      orderedTodoIds = sortedDocs.map((d) => d.id);
+      sortedDocs.forEach((d) => drawTodoRow(id, d));
+      syncOrder();
     }, showError);
   }
 
@@ -173,19 +206,22 @@
       opsTd.append(addSubBtn, delBtn);
       $("list").append(tr);
 
-      row = { tr, ...inputs, subs: new Map(), stopSubs: null };
+      row = { tr, ...inputs, subs: new Map(), orderedSubIds: [], stopSubs: null };
       rows.set(d.id, row);
 
       // このToDoに紐づくサブタスクの監視開始
       row.stopSubs = onSnapshot(query(subsOf(compId, d.id), orderBy("created")), (subSnap) => {
-        const subIds = new Set(subSnap.docs.map((sd) => sd.id));
+        const sortedSubs = [...subSnap.docs].sort(compareByDue);
+        const subIds = new Set(sortedSubs.map((sd) => sd.id));
         row.subs.forEach((sRow, sKey) => {
           if (!subIds.has(sKey)) {
             sRow.tr.remove();
             row.subs.delete(sKey);
           }
         });
-        subSnap.docs.forEach((sd) => drawSubRow(row, sd));
+        row.orderedSubIds = sortedSubs.map((sd) => sd.id);
+        sortedSubs.forEach((sd) => drawSubRow(row, sd));
+        syncOrder();
       }, showError);
     }
 
@@ -212,7 +248,6 @@
       delBtn.onclick = () => { if (confirm("この項目を削除しますか？")) deleteDoc(ref); };
       opsTd.append(delBtn);
 
-      // 親ToDoまたは既存の最後のサブタスクの直後に挿入
       let anchor = parentRow.tr;
       parentRow.subs.forEach((existing) => { anchor = existing.tr; });
       anchor.after(tr);
