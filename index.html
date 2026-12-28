@@ -3,7 +3,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>弓道部 仕事分担</title>
-  <link rel="manifest" href="manifest.json">
+<link rel="manifest" href="manifest.json">
 <link rel="apple-touch-icon" href="icon.png">
 <meta name="theme-color" content="#224466">
 <style>
@@ -12,10 +12,19 @@
   .scroll { overflow-x: auto; }
   table { width: 100%; border-collapse: collapse; margin-bottom: 8px; }
   th, td { border: 1px solid #999; padding: 4px; text-align: center; }
-  td input:not([type=checkbox]) { width: 100%; box-sizing: border-box; border: 0; }
+  td input:not([type=checkbox]) { width: 100%; box-sizing: border-box; border: 0; background: transparent; }
   .title { min-width: 160px; }
   .who { min-width: 90px; }
   .active { background: #246; color: white; }
+
+  /* 親ToDoとサブタスクの視覚的区別 */
+  tr.todo-row { background: #fff; font-weight: bold; }
+  tr.sub-row { background: #f4f7fa; }
+  tr.sub-row td.sub-title-cell { padding-left: 24px; text-align: left; }
+  .sub-prefix { color: #666; margin-right: 4px; user-select: none; }
+  tr.done input[type=text] { text-decoration: line-through; color: #888; }
+  .ops { white-space: nowrap; }
+  .ops button { font-size: 13px; padding: 4px 6px; margin: 0 2px; }
 </style>
 
 <h1>弓道部 仕事分担</h1>
@@ -29,7 +38,7 @@
     <p><button id="renameComp">仕事名を変更</button> <button id="deleteComp">仕事を削除</button></p>
     <div class="scroll">
       <table>
-        <thead><tr><th>完了</th><th>やること</th><th>締切</th><th>担当</th><th></th></tr></thead>
+        <thead><tr><th>完了</th><th>やること</th><th>締切</th><th>担当</th><th>操作</th></tr></thead>
         <tbody id="list"></tbody>
       </table>
     </div>
@@ -55,10 +64,12 @@
   const $ = (id) => document.getElementById(id);
 
   let comps = [], current = null, stopComps = null, stopTodos = null;
+  // todoId -> { tr, done, title, due, who, stopSubs, subs: Map<subId, subRow> }
   const rows = new Map();
-  const todosOf = (id) => collection(db, "competitions", id, "todos");
+  const todosOf = (compId) => collection(db, "competitions", compId, "todos");
+  const subsOf = (compId, todoId) => collection(db, "competitions", compId, "todos", todoId, "subtasks");
 
-  window.addEventListener("unhandledrejection", (e) => alert("エラー：" + e.reason.code));
+  window.addEventListener("unhandledrejection", (e) => alert("エラー：" + (e.reason?.code || e.reason)));
 
   function showError(e) {
     alert(e.code === "permission-denied"
@@ -66,21 +77,34 @@
       : "エラー：" + e.code);
   }
 
+  function clearAllRows() {
+    rows.forEach((row) => {
+      if (row.stopSubs) row.stopSubs();
+    });
+    rows.clear();
+    $("list").replaceChildren();
+  }
+
   function select(id) {
     if (stopTodos) stopTodos();
     stopTodos = null;
     current = id;
-    rows.clear();
-    $("list").replaceChildren();
+    clearAllRows();
     $("detail").hidden = !id;
     drawTabs();
     if (!id) return;
+
     stopTodos = onSnapshot(query(todosOf(id), orderBy("created")), (snap) => {
       const ids = new Set(snap.docs.map((d) => d.id));
       rows.forEach((row, key) => {
-        if (!ids.has(key)) { row.tr.remove(); rows.delete(key); }
+        if (!ids.has(key)) {
+          if (row.stopSubs) row.stopSubs();
+          row.subs.forEach((s) => s.tr.remove());
+          row.tr.remove();
+          rows.delete(key);
+        }
       });
-      snap.docs.forEach(drawRow);
+      snap.docs.forEach((d) => drawTodoRow(id, d));
     }, showError);
   }
 
@@ -94,38 +118,114 @@
     }));
   }
 
-  function drawRow(d) {
+  function makeInputs(tr, ref, isSub) {
+    const make = (key, type, cls, prefix) => {
+      const td = tr.insertCell();
+      if (prefix) {
+        td.className = "sub-title-cell";
+        const span = document.createElement("span");
+        span.className = "sub-prefix";
+        span.textContent = "└";
+        td.append(span);
+      }
+      const input = document.createElement("input");
+      input.type = type;
+      input.className = cls;
+      if (isSub && key === "title") input.style.width = "calc(100% - 20px)";
+      input.onchange = () =>
+        updateDoc(ref, { [key]: type === "checkbox" ? input.checked : input.value });
+      td.append(input);
+      return input;
+    };
+    return {
+      done: make("done", "checkbox", "", false),
+      title: make("title", "text", "title", isSub),
+      due: make("due", "date", "", false),
+      who: make("who", "text", "who", false)
+    };
+  }
+
+  function drawTodoRow(compId, d) {
     let row = rows.get(d.id);
     if (!row) {
       const tr = document.createElement("tr");
+      tr.className = "todo-row";
       const ref = d.ref;
-      const make = (key, type, cls) => {
-        const input = document.createElement("input");
-        input.type = type;
-        input.className = cls;
-        input.onchange = () =>
-          updateDoc(ref, { [key]: type === "checkbox" ? input.checked : input.value });
-        tr.insertCell().append(input);
-        return input;
+      const inputs = makeInputs(tr, ref, false);
+
+      const opsTd = tr.insertCell();
+      opsTd.className = "ops";
+
+      const addSubBtn = document.createElement("button");
+      addSubBtn.textContent = "＋細分化";
+      addSubBtn.onclick = () =>
+        addDoc(subsOf(compId, d.id), { title: "", due: "", who: "", done: false, created: Date.now() });
+
+      const delBtn = document.createElement("button");
+      delBtn.textContent = "削除";
+      delBtn.onclick = async () => {
+        if (!confirm("このToDoと配下の項目を削除しますか？")) return;
+        const subSnap = await getDocs(subsOf(compId, d.id));
+        await Promise.all(subSnap.docs.map((sd) => deleteDoc(sd.ref)));
+        await deleteDoc(ref);
       };
-      row = {
-        tr,
-        done: make("done", "checkbox", ""),
-        title: make("title", "text", "title"),
-        due: make("due", "date", ""),
-        who: make("who", "text", "who")
-      };
-      const del = document.createElement("button");
-      del.textContent = "削除";
-      del.onclick = () => { if (confirm("このToDoを削除しますか？")) deleteDoc(ref); };
-      tr.insertCell().append(del);
+
+      opsTd.append(addSubBtn, delBtn);
       $("list").append(tr);
+
+      row = { tr, ...inputs, subs: new Map(), stopSubs: null };
       rows.set(d.id, row);
+
+      // このToDoに紐づくサブタスクの監視開始
+      row.stopSubs = onSnapshot(query(subsOf(compId, d.id), orderBy("created")), (subSnap) => {
+        const subIds = new Set(subSnap.docs.map((sd) => sd.id));
+        row.subs.forEach((sRow, sKey) => {
+          if (!subIds.has(sKey)) {
+            sRow.tr.remove();
+            row.subs.delete(sKey);
+          }
+        });
+        subSnap.docs.forEach((sd) => drawSubRow(row, sd));
+      }, showError);
     }
+
     const data = d.data();
     row.done.checked = data.done;
+    row.tr.classList.toggle("done", !!data.done);
     for (const key of ["title", "due", "who"]) {
-      if (document.activeElement !== row[key]) row[key].value = data[key];
+      if (document.activeElement !== row[key]) row[key].value = data[key] ?? "";
+    }
+  }
+
+  function drawSubRow(parentRow, sd) {
+    let sRow = parentRow.subs.get(sd.id);
+    if (!sRow) {
+      const tr = document.createElement("tr");
+      tr.className = "sub-row";
+      const ref = sd.ref;
+      const inputs = makeInputs(tr, ref, true);
+
+      const opsTd = tr.insertCell();
+      opsTd.className = "ops";
+      const delBtn = document.createElement("button");
+      delBtn.textContent = "削除";
+      delBtn.onclick = () => { if (confirm("この項目を削除しますか？")) deleteDoc(ref); };
+      opsTd.append(delBtn);
+
+      // 親ToDoまたは既存の最後のサブタスクの直後に挿入
+      let anchor = parentRow.tr;
+      parentRow.subs.forEach((existing) => { anchor = existing.tr; });
+      anchor.after(tr);
+
+      sRow = { tr, ...inputs };
+      parentRow.subs.set(sd.id, sRow);
+    }
+
+    const data = sd.data();
+    sRow.done.checked = data.done;
+    sRow.tr.classList.toggle("done", !!data.done);
+    for (const key of ["title", "due", "who"]) {
+      if (document.activeElement !== sRow[key]) sRow[key].value = data[key] ?? "";
     }
   }
 
@@ -144,8 +244,12 @@
   $("deleteComp").onclick = async () => {
     const id = current;
     if (!confirm("この仕事とToDoをすべて削除しますか？")) return;
-    const snap = await getDocs(todosOf(id));
-    await Promise.all(snap.docs.map((d) => deleteDoc(d.ref)));
+    const todoSnap = await getDocs(todosOf(id));
+    for (const td of todoSnap.docs) {
+      const subSnap = await getDocs(subsOf(id, td.id));
+      await Promise.all(subSnap.docs.map((sd) => deleteDoc(sd.ref)));
+      await deleteDoc(td.ref);
+    }
     await deleteDoc(doc(db, "competitions", id));
   };
 
