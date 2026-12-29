@@ -524,12 +524,12 @@
       const header = document.createElement("div");
       header.className = "bucket-header";
       const label = document.createElement("span");
-      label.textContent = `${selectedYear}年 ${m}月`;
+      label.textContent = `${m}月`;
       const addBtn = document.createElement("button");
       addBtn.type = "button";
       addBtn.className = "bucket-add";
       addBtn.textContent = "＋";
-      addBtn.title = `${selectedYear}年${m}月に仕事を追加`;
+      addBtn.title = `${m}月に仕事を追加`;
       addBtn.onclick = () => promptAddComp(m);
       header.append(label, addBtn);
 
