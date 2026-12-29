@@ -17,6 +17,32 @@
   .who { min-width: 90px; }
   .active { background: #246; color: white; border-color: #246; }
 
+  /* 締切色分け凡例 */
+  .legend {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px 14px;
+    padding: 8px 12px;
+    margin-bottom: 8px;
+    background: #f8f9fb;
+    border: 1px solid #ccc;
+    border-radius: 6px;
+    font-size: 13px;
+  }
+  .legend-title { font-weight: bold; color: #224466; }
+  .legend-item { display: inline-flex; align-items: center; gap: 6px; }
+  .swatch {
+    display: inline-block;
+    width: 18px;
+    height: 14px;
+    border: 1px solid #777;
+    border-radius: 3px;
+  }
+  .swatch.overdue { background: #ef9a9a; }
+  .swatch.week { background: #ffcc80; }
+  .swatch.two-weeks { background: #fff59d; }
+
   /* 締切通知バナー */
   .notify-box {
     border: 1.5px solid #b86b00;
@@ -246,6 +272,13 @@
       </label>
       <button type="button" id="renameComp">仕事名を変更</button>
       <button type="button" id="deleteComp">仕事を削除</button>
+    </div>
+
+    <div class="legend" aria-label="締切色分け凡例">
+      <span class="legend-title">締切色分け：</span>
+      <span class="legend-item"><span class="swatch overdue"></span>期限切れ（締切超過）</span>
+      <span class="legend-item"><span class="swatch week"></span>1週間前（残り0〜7日）</span>
+      <span class="legend-item"><span class="swatch two-weeks"></span>2週間前（残り8〜14日）</span>
     </div>
 
     <div class="scroll">
