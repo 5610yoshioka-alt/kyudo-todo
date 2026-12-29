@@ -8,14 +8,99 @@
 <meta name="theme-color" content="#224466">
 <style>
   body { font-family: sans-serif; margin: 16px; }
-  button, input, select { font-size: 16px; padding: 6px; }
+  button, input, select, textarea { font-size: 16px; padding: 6px; font-family: inherit; }
   .scroll { overflow-x: auto; }
   table { width: 100%; border-collapse: collapse; margin-bottom: 8px; }
   th, td { border: 1px solid #999; padding: 4px; text-align: center; }
   td input:not([type=checkbox]) { width: 100%; box-sizing: border-box; border: 0; background: transparent; }
   .title { min-width: 160px; }
   .who { min-width: 90px; }
+  .comment-cell { min-width: 110px; }
   .active { background: #246; color: white; border-color: #246; }
+
+  /* コメントボタン＆展開パネル */
+  .comment-btn {
+    font-size: 13px;
+    padding: 4px 8px;
+    cursor: pointer;
+    border: 1px solid #6b8299;
+    border-radius: 4px;
+    background: #eef3f8;
+    color: #224466;
+    white-space: nowrap;
+  }
+  .comment-btn.has-comments {
+    background: #dce8f5;
+    font-weight: bold;
+  }
+  .comment-btn.open {
+    background: #246;
+    color: #fff;
+    border-color: #246;
+  }
+  tr.comment-panel-row { background: #f9fbff; }
+  .comment-panel {
+    text-align: left;
+    padding: 10px 14px;
+    border-left: 4px solid #246;
+  }
+  .comment-panel h3 {
+    margin: 0 0 8px;
+    font-size: 14px;
+    color: #224466;
+  }
+  .comment-list {
+    list-style: none;
+    margin: 0 0 10px;
+    padding: 0;
+  }
+  .comment-item {
+    padding: 6px 8px;
+    margin-bottom: 6px;
+    background: #fff;
+    border: 1px solid #d5dde6;
+    border-radius: 4px;
+  }
+  .comment-meta {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    color: #555;
+    margin-bottom: 4px;
+  }
+  .comment-body {
+    white-space: pre-wrap;
+    word-break: break-word;
+    font-size: 14px;
+    line-height: 1.5;
+  }
+  .comment-form {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: flex-start;
+  }
+  .comment-form textarea {
+    flex: 1 1 280px;
+    min-height: 62px;
+    resize: vertical;
+    border: 1px solid #999;
+    border-radius: 4px;
+    background: #fff;
+    font-size: 14px;
+  }
+  .comment-form button {
+    font-size: 14px;
+    padding: 6px 12px;
+    cursor: pointer;
+  }
+  .comment-del {
+    font-size: 12px;
+    padding: 2px 6px;
+    cursor: pointer;
+  }
 
   /* 締切色分け凡例 */
   .legend {
@@ -283,7 +368,9 @@
 
     <div class="scroll">
       <table>
-        <thead><tr><th>完了</th><th>やること</th><th>締切</th><th>担当</th><th>操作</th></tr></thead>
+        <thead>
+          <tr><th>完了</th><th>やること</th><th>締切</th><th>担当</th><th>コメント</th><th>操作</th></tr>
+        </thead>
         <tbody id="list"></tbody>
       </table>
     </div>
@@ -329,6 +416,7 @@
   const rows = new Map();
   const todosOf = (compId) => collection(db, "competitions", compId, "todos");
   const subsOf = (compId, todoId) => collection(db, "competitions", compId, "todos", todoId, "subtasks");
+  const commentsOf = (compId, todoId) => collection(db, "competitions", compId, "todos", todoId, "comments");
   const filesOf = (compId) => collection(db, "competitions", compId, "files");
 
   window.addEventListener("unhandledrejection", (e) => alert("エラー：" + (e.reason?.code || e.reason)));
@@ -339,7 +427,7 @@
       : "エラー：" + e.code);
   }
 
-  // --- 苗字一致判定＆締切リマインド ---
+  // --- 苗字抽出・一致判定＆締切リマインド ---
   function normalizeName(str) {
     return (str || "").replace(/[\s\u3000]+/g, " ").trim();
   }
@@ -357,7 +445,6 @@
     const user = normalizeName(userDisplayName).replace(/\s+/g, "");
     if (!who || !user) return false;
     if (who === user || user.includes(who) || who.includes(user)) return true;
-
     const whoSur = extractSurname(assignee).replace(/\s+/g, "");
     const userSur = extractSurname(userDisplayName).replace(/\s+/g, "");
     return Boolean(whoSur && userSur && whoSur === userSur);
@@ -420,7 +507,6 @@
       $("notifyBox").hidden = true;
       return;
     }
-
     const alerts = [];
     for (const comp of comps) {
       const todoSnap = await getDocs(todosOf(comp.id));
@@ -430,13 +516,8 @@
           const days = diffDaysFromToday(tData.due);
           if ((days === 7 || days === 14) && isSamePersonOrSurname(tData.who, user.displayName)) {
             alerts.push({
-              path: td.ref.path,
-              days,
-              compName: comp.name,
-              title: tData.title || "(無題)",
-              due: tData.due,
-              who: tData.who,
-              isSub: false
+              path: td.ref.path, days, compName: comp.name,
+              title: tData.title || "(無題)", due: tData.due, who: tData.who, isSub: false
             });
           }
         }
@@ -447,24 +528,17 @@
           const days = diffDaysFromToday(sData.due);
           if ((days === 7 || days === 14) && isSamePersonOrSurname(sData.who, user.displayName)) {
             alerts.push({
-              path: sd.ref.path,
-              days,
-              compName: comp.name,
-              title: sData.title || "(無題)",
-              due: sData.due,
-              who: sData.who,
-              isSub: true
+              path: sd.ref.path, days, compName: comp.name,
+              title: sData.title || "(無題)", due: sData.due, who: sData.who, isSub: true
             });
           }
         }
       }
     }
-
     if (!alerts.length || localStorage.getItem(dismissKey()) === "1") {
       $("notifyBox").hidden = true;
       return;
     }
-
     alerts.sort((a, b) => a.days - b.days || a.due.localeCompare(b.due));
     $("notifySummary").textContent = `担当リマインド（${alerts.length}件：1週間前・2週間前）`;
     $("notifyList").replaceChildren(...alerts.map((a) => {
@@ -497,7 +571,7 @@
     $("notifyBox").hidden = true;
   };
 
-  // --- 既存の年・月・仕事・ToDo・ファイル処理 ---
+  // --- 年・月・仕事・ToDo・コメント・ファイル処理 ---
   function normalizeYear(y) {
     const n = Number(y);
     return Number.isInteger(n) && n >= 2000 && n <= 2100 ? n : DEFAULT_YEAR;
@@ -530,7 +604,6 @@
     years.add(selectedYear);
     comps.forEach((c) => years.add(normalizeYear(c.year)));
     const sortedYears = [...years].sort((a, b) => a - b);
-
     for (const sel of [$("yearSelect"), $("moveYear")]) {
       const prevVal = sel.value;
       sel.replaceChildren(...sortedYears.map((y) => {
@@ -599,12 +672,16 @@
         const sRow = row.subs.get(subId);
         if (sRow) tbody.appendChild(sRow.tr);
       });
+      if (row.commentOpen && row.commentTr) {
+        tbody.appendChild(row.commentTr);
+      }
     });
   }
 
   function clearAllRows() {
     rows.forEach((row) => {
       if (row.stopSubs) row.stopSubs();
+      if (row.stopComments) row.stopComments();
     });
     rows.clear();
     orderedTodoIds = [];
@@ -618,6 +695,59 @@
     $("currentCompTitle").textContent = `選択中: ${comp.name}`;
     $("moveYear").value = String(normalizeYear(comp.year));
     $("moveMonth").value = String(normalizeMonth(comp.month));
+  }
+
+  function formatCommentTime(ts) {
+    if (!ts) return "";
+    const d = new Date(ts);
+    const pad = (n) => String(n).padStart(2, "0");
+    return `${d.getMonth() + 1}/${d.getDate()} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+
+  function updateCommentButtonLabel(row) {
+    const comments = row.comments || [];
+    if (!comments.length) {
+      row.commentBtn.textContent = "＋";
+      row.commentBtn.classList.remove("has-comments");
+    } else {
+      const surnames = [...new Set(comments.map((c) => c.surname || extractSurname(c.by) || "匿名"))];
+      row.commentBtn.textContent = surnames.join(", ");
+      row.commentBtn.classList.add("has-comments");
+    }
+    row.commentBtn.classList.toggle("open", !!row.commentOpen);
+  }
+
+  function renderCommentPanel(compId, todoId, row) {
+    const listEl = row.commentListEl;
+    const comments = row.comments || [];
+    listEl.replaceChildren(...comments.map((c) => {
+      const li = document.createElement("li");
+      li.className = "comment-item";
+
+      const meta = document.createElement("div");
+      meta.className = "comment-meta";
+      const author = document.createElement("span");
+      author.textContent = `${c.surname || extractSurname(c.by) || "匿名"}（${c.by || "部員"}）・${formatCommentTime(c.created)}`;
+
+      const del = document.createElement("button");
+      del.type = "button";
+      del.className = "comment-del";
+      del.textContent = "削除";
+      del.onclick = () => {
+        if (confirm("このコメントを削除しますか？")) {
+          deleteDoc(doc(db, "competitions", compId, "todos", todoId, "comments", c.id));
+        }
+      };
+
+      meta.append(author, del);
+
+      const body = document.createElement("div");
+      body.className = "comment-body";
+      body.textContent = c.text || "";
+
+      li.append(meta, body);
+      return li;
+    }));
   }
 
   function select(id) {
@@ -638,7 +768,9 @@
       rows.forEach((row, key) => {
         if (!ids.has(key)) {
           if (row.stopSubs) row.stopSubs();
+          if (row.stopComments) row.stopComments();
           row.subs.forEach((s) => s.tr.remove());
+          row.commentTr?.remove();
           row.tr.remove();
           rows.delete(key);
         }
@@ -827,6 +959,16 @@
       const ref = d.ref;
       const inputs = makeInputs(tr, ref, false);
 
+      // コメント列（クリック前は苗字表示、クリックで展開）
+      const commentTd = tr.insertCell();
+      commentTd.className = "comment-cell";
+      const commentBtn = document.createElement("button");
+      commentBtn.type = "button";
+      commentBtn.className = "comment-btn";
+      commentBtn.textContent = "＋";
+      commentTd.append(commentBtn);
+
+      // 操作列
       const opsTd = tr.insertCell();
       opsTd.className = "ops";
 
@@ -838,18 +980,87 @@
       const delBtn = document.createElement("button");
       delBtn.textContent = "削除";
       delBtn.onclick = async () => {
-        if (!confirm("このToDoと配下の項目を削除しますか？")) return;
+        if (!confirm("このToDoと配下の項目・コメントを削除しますか？")) return;
         const subSnap = await getDocs(subsOf(compId, d.id));
         await Promise.all(subSnap.docs.map((sd) => deleteDoc(sd.ref)));
+        const commentSnap = await getDocs(commentsOf(compId, d.id));
+        await Promise.all(commentSnap.docs.map((cd) => deleteDoc(cd.ref)));
         await deleteDoc(ref);
       };
 
       opsTd.append(addSubBtn, delBtn);
       $("list").append(tr);
 
-      row = { tr, ...inputs, subs: new Map(), orderedSubIds: [], stopSubs: null };
+      // コメント展開行
+      const commentTr = document.createElement("tr");
+      commentTr.className = "comment-panel-row";
+      commentTr.hidden = true;
+      const panelTd = commentTr.insertCell();
+      panelTd.colSpan = 6;
+      const panel = document.createElement("div");
+      panel.className = "comment-panel";
+
+      const heading = document.createElement("h3");
+      heading.textContent = "コメント";
+
+      const commentListEl = document.createElement("ul");
+      commentListEl.className = "comment-list";
+
+      const form = document.createElement("form");
+      form.className = "comment-form";
+      const textarea = document.createElement("textarea");
+      textarea.placeholder = "コメントを入力...";
+      textarea.required = true;
+      const submitBtn = document.createElement("button");
+      submitBtn.type = "submit";
+      submitBtn.textContent = "投稿";
+      form.append(textarea, submitBtn);
+
+      panel.append(heading, commentListEl, form);
+      panelTd.append(panel);
+
+      row = {
+        tr, ...inputs,
+        commentBtn, commentTr, commentListEl,
+        comments: [], commentOpen: false,
+        subs: new Map(), orderedSubIds: [], stopSubs: null, stopComments: null
+      };
       rows.set(d.id, row);
 
+      commentBtn.onclick = () => {
+        row.commentOpen = !row.commentOpen;
+        row.commentTr.hidden = !row.commentOpen;
+        updateCommentButtonLabel(row);
+        syncOrder();
+      };
+
+      form.onsubmit = async (e) => {
+        e.preventDefault();
+        const text = textarea.value.trim();
+        if (!text) return;
+        const displayName = auth.currentUser?.displayName || auth.currentUser?.email || "部員";
+        await addDoc(commentsOf(compId, d.id), {
+          text,
+          by: displayName,
+          surname: extractSurname(displayName),
+          uid: auth.currentUser?.uid || "",
+          created: Date.now()
+        });
+        textarea.value = "";
+        row.commentOpen = true;
+        row.commentTr.hidden = false;
+        updateCommentButtonLabel(row);
+        syncOrder();
+      };
+
+      // コメント監視
+      row.stopComments = onSnapshot(query(commentsOf(compId, d.id), orderBy("created")), (cSnap) => {
+        row.comments = cSnap.docs.map((cd) => ({ id: cd.id, ...cd.data() }));
+        updateCommentButtonLabel(row);
+        renderCommentPanel(compId, d.id, row);
+      }, showError);
+
+      // サブタスク監視
       row.stopSubs = onSnapshot(query(subsOf(compId, d.id), orderBy("created")), (subSnap) => {
         const sortedSubs = [...subSnap.docs].sort(compareByDue);
         const subIds = new Set(sortedSubs.map((sd) => sd.id));
@@ -881,6 +1092,8 @@
       tr.className = "sub-row";
       const ref = sd.ref;
       const inputs = makeInputs(tr, ref, true);
+
+      tr.insertCell(); // 親ToDoのコメント列と合わせる空セル
 
       const opsTd = tr.insertCell();
       opsTd.className = "ops";
@@ -916,9 +1129,7 @@
       return;
     }
     await addDoc(filesOf(current), {
-      name,
-      url,
-      note,
+      name, url, note,
       by: auth.currentUser?.displayName || auth.currentUser?.email || "",
       created: Date.now()
     });
@@ -934,10 +1145,7 @@
     const comp = comps.find((c) => c.id === current);
     const m = normalizeMonth(comp?.month);
     const bucket = compsInBucket(m, newYear).filter((c) => c.id !== current);
-    await updateDoc(doc(db, "competitions", current), {
-      year: newYear,
-      order: bucket.length
-    });
+    await updateDoc(doc(db, "competitions", current), { year: newYear, order: bucket.length });
     selectedYear = newYear;
     renderYearOptions();
   };
@@ -948,10 +1156,7 @@
     const comp = comps.find((c) => c.id === current);
     const y = normalizeYear(comp?.year);
     const bucket = compsInBucket(newMonth, y).filter((c) => c.id !== current);
-    await updateDoc(doc(db, "competitions", current), {
-      month: newMonth,
-      order: bucket.length
-    });
+    await updateDoc(doc(db, "competitions", current), { month: newMonth, order: bucket.length });
   };
 
   $("renameComp").onclick = () => {
@@ -961,13 +1166,15 @@
 
   $("deleteComp").onclick = async () => {
     const id = current;
-    if (!confirm("この仕事とToDo・共有ファイルをすべて削除しますか？")) return;
+    if (!confirm("この仕事とToDo・コメント・共有ファイルをすべて削除しますか？")) return;
     const fileSnap = await getDocs(filesOf(id));
     await Promise.all(fileSnap.docs.map((fd) => deleteDoc(fd.ref)));
     const todoSnap = await getDocs(todosOf(id));
     for (const td of todoSnap.docs) {
       const subSnap = await getDocs(subsOf(id, td.id));
       await Promise.all(subSnap.docs.map((sd) => deleteDoc(sd.ref)));
+      const commentSnap = await getDocs(commentsOf(id, td.id));
+      await Promise.all(commentSnap.docs.map((cd) => deleteDoc(cd.ref)));
       await deleteDoc(td.ref);
     }
     await deleteDoc(doc(db, "competitions", id));
