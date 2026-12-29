@@ -17,7 +17,7 @@
   .who { min-width: 90px; }
   .active { background: #246; color: white; border-color: #246; }
 
-  /* 上部ツールバー（年切り替え＋仕事追加） */
+  /* 上部ツールバー（年選択） */
   .top-bar {
     display: flex;
     flex-wrap: wrap;
@@ -25,21 +25,13 @@
     gap: 10px;
     margin: 12px 0;
   }
-  .year-nav {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    background: #eef3f8;
-    padding: 4px 8px;
-    border: 1px solid #246;
-    border-radius: 6px;
-  }
   .year-nav select {
     font-weight: bold;
     color: #224466;
-    border: 1px solid #99a;
-    border-radius: 4px;
-    background: #fff;
+    border: 1px solid #246;
+    border-radius: 6px;
+    background: #eef3f8;
+    padding: 6px 10px;
   }
 
   /* 1月〜12月グリッド＋その他枠 */
@@ -173,20 +165,17 @@
 <div id="app" hidden>
   <div class="top-bar">
     <div class="year-nav">
-      <button type="button" id="prevYear" title="前の年">◀</button>
       <select id="yearSelect" aria-label="表示する年"></select>
-      <button type="button" id="nextYear" title="次の年">▶</button>
     </div>
-    <button id="addComp">＋仕事を追加</button>
   </div>
 
   <!-- 1月〜12月の月別枠 -->
   <div id="monthGrid" class="month-grid"></div>
 
-  <!-- 季節感のない仕事・通年業務の枠 -->
+  <!-- その他枠 -->
   <div id="otherBox" class="bucket-box other-box">
     <div class="bucket-header">
-      <span id="otherHeaderLabel">その他（季節感のない仕事・通年）</span>
+      <span>その他</span>
       <button type="button" class="bucket-add" id="addOtherComp">＋追加</button>
     </div>
     <div id="otherItems" class="bucket-items"></div>
@@ -200,7 +189,7 @@
       </label>
       <label>区分:
         <select id="moveMonth">
-          <option value="0">その他（通年）</option>
+          <option value="0">その他</option>
           <option value="1">1月</option>
           <option value="2">2月</option>
           <option value="3">3月</option>
@@ -215,8 +204,6 @@
           <option value="12">12月</option>
         </select>
       </label>
-      <button type="button" id="movePrev">← 前へ</button>
-      <button type="button" id="moveNext">後へ →</button>
       <button type="button" id="renameComp">仕事名を変更</button>
       <button type="button" id="deleteComp">仕事を削除</button>
     </div>
@@ -260,6 +247,7 @@
   const $ = (id) => document.getElementById(id);
 
   const DEFAULT_YEAR = new Date().getFullYear();
+  const MAX_YEAR = 2040;
   let selectedYear = DEFAULT_YEAR;
   let comps = [], current = null, stopComps = null, stopTodos = null, stopFiles = null;
   let orderedTodoIds = [];
@@ -303,7 +291,10 @@
   }
 
   function renderYearOptions() {
-    const years = new Set([DEFAULT_YEAR - 1, DEFAULT_YEAR, DEFAULT_YEAR + 1, DEFAULT_YEAR + 2, selectedYear]);
+    const startYear = Math.min(2025, DEFAULT_YEAR);
+    const years = new Set();
+    for (let y = startYear; y <= MAX_YEAR; y++) years.add(y);
+    years.add(selectedYear);
     comps.forEach((c) => years.add(normalizeYear(c.year)));
     const sortedYears = [...years].sort((a, b) => a - b);
 
@@ -318,7 +309,6 @@
       if (prevVal) sel.value = prevVal;
     }
     $("yearSelect").value = String(selectedYear);
-    $("otherHeaderLabel").textContent = `${selectedYear}年 その他（季節感のない仕事・通年）`;
   }
 
   function changeYear(newYear) {
@@ -556,16 +546,10 @@
     $("otherItems").replaceChildren(...compsInBucket(0, selectedYear).map(makeCompButton));
   }
 
-  async function promptAddComp(defaultMonth = null) {
+  async function promptAddComp(defaultMonth) {
     const name = prompt(`${selectedYear}年の仕事名を入力してください`);
     if (!name || !name.trim()) return;
-
-    let month = defaultMonth;
-    if (month === null) {
-      const mInput = prompt(`${selectedYear}年の何月の仕事ですか？（1〜12の数字、季節感がない場合は空欄）`, "");
-      if (mInput === null) return;
-      month = normalizeMonth(mInput.trim());
-    }
+    const month = normalizeMonth(defaultMonth);
     const bucket = compsInBucket(month, selectedYear);
     const ref = await addDoc(collection(db, "competitions"), {
       name: name.trim(),
@@ -709,11 +693,7 @@
     $("fileForm").reset();
   };
 
-  $("prevYear").onclick = () => changeYear(selectedYear - 1);
-  $("nextYear").onclick = () => changeYear(selectedYear + 1);
   $("yearSelect").onchange = () => changeYear($("yearSelect").value);
-
-  $("addComp").onclick = () => promptAddComp(null);
   $("addOtherComp").onclick = () => promptAddComp(0);
 
   $("moveYear").onchange = async () => {
@@ -741,24 +721,6 @@
       order: bucket.length
     });
   };
-
-  async function shiftOrder(delta) {
-    const comp = comps.find((c) => c.id === current);
-    if (!comp) return;
-    const y = normalizeYear(comp.year);
-    const m = normalizeMonth(comp.month);
-    const bucket = compsInBucket(m, y);
-    const idx = bucket.findIndex((c) => c.id === current);
-    const targetIdx = idx + delta;
-    if (idx < 0 || targetIdx < 0 || targetIdx >= bucket.length) return;
-    [bucket[idx], bucket[targetIdx]] = [bucket[targetIdx], bucket[idx]];
-    await Promise.all(bucket.map((item, i) =>
-      updateDoc(doc(db, "competitions", item.id), { order: i })
-    ));
-  }
-
-  $("movePrev").onclick = () => shiftOrder(-1);
-  $("moveNext").onclick = () => shiftOrder(1);
 
   $("renameComp").onclick = () => {
     const name = prompt("新しい仕事名", comps.find((c) => c.id === current).name);
