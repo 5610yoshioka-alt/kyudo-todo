@@ -17,6 +17,29 @@
   .who { min-width: 90px; }
   .active { background: #246; color: white; border-color: #246; }
 
+  /* 締切通知バナー */
+  .notify-box {
+    border: 1.5px solid #b86b00;
+    background: #fff8e7;
+    border-radius: 6px;
+    padding: 10px 12px;
+    margin: 10px 0 14px;
+  }
+  .notify-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-weight: bold;
+    color: #7a4500;
+    margin-bottom: 6px;
+  }
+  .notify-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+  .notify-actions button { font-size: 13px; padding: 4px 8px; cursor: pointer; }
+  .notify-list { margin: 0; padding-left: 20px; }
+  .notify-list li { margin: 4px 0; }
+
   /* 上部ツールバー（年選択） */
   .top-bar {
     display: flex;
@@ -112,6 +135,12 @@
   tr.sub-row { background: #f4f7fa; }
   tr.sub-row td.sub-title-cell { padding-left: 24px; text-align: left; }
   .sub-prefix { color: #666; margin-right: 4px; user-select: none; }
+
+  /* 締切ステータス色分け（未完了のみ） */
+  tr.due-two-weeks:not(.done) { background: #fff59d; }
+  tr.due-week:not(.done) { background: #ffcc80; }
+  tr.due-overdue:not(.done) { background: #ef9a9a; }
+
   tr.done input[type=text] { text-decoration: line-through; color: #888; }
   .ops { white-space: nowrap; }
   .ops button { font-size: 13px; padding: 4px 6px; margin: 0 2px; }
@@ -163,6 +192,17 @@
 <button id="logout" hidden>ログアウト</button>
 
 <div id="app" hidden>
+  <section id="notifyBox" class="notify-box" hidden>
+    <div class="notify-header">
+      <span id="notifySummary">締切リマインド</span>
+      <div class="notify-actions">
+        <button type="button" id="enableBrowserNotify">ブラウザ通知を許可</button>
+        <button type="button" id="dismissNotify">今日は閉じる</button>
+      </div>
+    </div>
+    <ul id="notifyList" class="notify-list"></ul>
+  </section>
+
   <div class="top-bar">
     <div class="year-nav">
       <select id="yearSelect" aria-label="表示する年"></select>
@@ -252,6 +292,7 @@
   let comps = [], current = null, stopComps = null, stopTodos = null, stopFiles = null;
   let orderedTodoIds = [];
   let draggedCompId = null;
+  let reminderTimer = null;
   const rows = new Map();
   const todosOf = (compId) => collection(db, "competitions", compId, "todos");
   const subsOf = (compId, todoId) => collection(db, "competitions", compId, "todos", todoId, "subtasks");
@@ -265,6 +306,165 @@
       : "エラー：" + e.code);
   }
 
+  // --- 苗字一致判定＆締切リマインド ---
+  function normalizeName(str) {
+    return (str || "").replace(/[\s\u3000]+/g, " ").trim();
+  }
+
+  function extractSurname(fullName) {
+    const norm = normalizeName(fullName);
+    if (!norm) return "";
+    if (norm.includes(" ")) return norm.split(" ")[0];
+    const kanjiMatch = norm.match(/^[\u4e00-\u9fff]{1,3}/);
+    return kanjiMatch ? norm.slice(0, 2) : norm;
+  }
+
+  function isSamePersonOrSurname(assignee, userDisplayName) {
+    const who = normalizeName(assignee).replace(/\s+/g, "");
+    const user = normalizeName(userDisplayName).replace(/\s+/g, "");
+    if (!who || !user) return false;
+    if (who === user || user.includes(who) || who.includes(user)) return true;
+
+    const whoSur = extractSurname(assignee).replace(/\s+/g, "");
+    const userSur = extractSurname(userDisplayName).replace(/\s+/g, "");
+    return Boolean(whoSur && userSur && whoSur === userSur);
+  }
+
+  function todayKey() {
+    const now = new Date();
+    const y = now.getFullYear();
+    const m = String(now.getMonth() + 1).padStart(2, "0");
+    const d = String(now.getDate()).padStart(2, "0");
+    return `${y}-${m}-${d}`;
+  }
+
+  function diffDaysFromToday(dueStr) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dueStr || "")) return null;
+    const [y, m, d] = dueStr.split("-").map(Number);
+    const dueUtc = Date.UTC(y, m - 1, d);
+    const now = new Date();
+    const todayUtc = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+    return Math.round((dueUtc - todayUtc) / 86400000);
+  }
+
+  function applyDueColor(tr, dueStr, isDone) {
+    tr.classList.remove("due-two-weeks", "due-week", "due-overdue");
+    tr.classList.toggle("done", !!isDone);
+    if (isDone) return;
+    const days = diffDaysFromToday(dueStr);
+    if (days === null) return;
+    if (days < 0) tr.classList.add("due-overdue");
+    else if (days <= 7) tr.classList.add("due-week");
+    else if (days <= 14) tr.classList.add("due-two-weeks");
+  }
+
+  function dismissKey() {
+    const uid = auth.currentUser?.uid || "anon";
+    return `kyudo_notify_dismissed_${uid}_${todayKey()}`;
+  }
+
+  function sentKey(docPath, milestone) {
+    const uid = auth.currentUser?.uid || "anon";
+    return `kyudo_notify_sent_${uid}_${todayKey()}_${milestone}_${docPath}`;
+  }
+
+  function triggerBrowserNotification(items) {
+    if (!("Notification" in window) || Notification.permission !== "granted") return;
+    const fresh = items.filter((it) => {
+      const k = sentKey(it.path, it.days);
+      if (localStorage.getItem(k)) return false;
+      localStorage.setItem(k, "1");
+      return true;
+    });
+    if (!fresh.length) return;
+    const body = fresh.slice(0, 3).map((it) => `【${it.days}日前】${it.compName}: ${it.title || "(無題)"}`).join("\n");
+    new Notification("弓道部 仕事分担リマインド", { body });
+  }
+
+  async function checkDueReminders() {
+    const user = auth.currentUser;
+    if (!user || !comps.length) {
+      $("notifyBox").hidden = true;
+      return;
+    }
+
+    const alerts = [];
+    for (const comp of comps) {
+      const todoSnap = await getDocs(todosOf(comp.id));
+      for (const td of todoSnap.docs) {
+        const tData = td.data();
+        if (!tData.done) {
+          const days = diffDaysFromToday(tData.due);
+          if ((days === 7 || days === 14) && isSamePersonOrSurname(tData.who, user.displayName)) {
+            alerts.push({
+              path: td.ref.path,
+              days,
+              compName: comp.name,
+              title: tData.title || "(無題)",
+              due: tData.due,
+              who: tData.who,
+              isSub: false
+            });
+          }
+        }
+        const subSnap = await getDocs(subsOf(comp.id, td.id));
+        for (const sd of subSnap.docs) {
+          const sData = sd.data();
+          if (sData.done) continue;
+          const days = diffDaysFromToday(sData.due);
+          if ((days === 7 || days === 14) && isSamePersonOrSurname(sData.who, user.displayName)) {
+            alerts.push({
+              path: sd.ref.path,
+              days,
+              compName: comp.name,
+              title: sData.title || "(無題)",
+              due: sData.due,
+              who: sData.who,
+              isSub: true
+            });
+          }
+        }
+      }
+    }
+
+    if (!alerts.length || localStorage.getItem(dismissKey()) === "1") {
+      $("notifyBox").hidden = true;
+      return;
+    }
+
+    alerts.sort((a, b) => a.days - b.days || a.due.localeCompare(b.due));
+    $("notifySummary").textContent = `担当リマインド（${alerts.length}件：1週間前・2週間前）`;
+    $("notifyList").replaceChildren(...alerts.map((a) => {
+      const li = document.createElement("li");
+      const label = a.days === 7 ? "1週間前" : "2週間前";
+      const kind = a.isSub ? "サブToDo" : "ToDo";
+      li.textContent = `[${label}] ${a.compName} / ${kind}「${a.title}」（締切: ${a.due} / 担当: ${a.who}）`;
+      return li;
+    }));
+    $("notifyBox").hidden = false;
+    triggerBrowserNotification(alerts);
+  }
+
+  $("enableBrowserNotify").onclick = async () => {
+    if (!("Notification" in window)) {
+      alert("このブラウザは通知に対応していません。");
+      return;
+    }
+    const perm = await Notification.requestPermission();
+    if (perm === "granted") {
+      alert("ブラウザ通知を有効にしました。");
+      checkDueReminders();
+    } else {
+      alert("通知が許可されませんでした。");
+    }
+  };
+
+  $("dismissNotify").onclick = () => {
+    localStorage.setItem(dismissKey(), "1");
+    $("notifyBox").hidden = true;
+  };
+
+  // --- 既存の年・月・仕事・ToDo・ファイル処理 ---
   function normalizeYear(y) {
     const n = Number(y);
     return Number.isInteger(n) && n >= 2000 && n <= 2100 ? n : DEFAULT_YEAR;
@@ -343,7 +543,6 @@
     return { label: "FILE", cls: "" };
   }
 
-  // 締切が近い順（未定は最後、同日・両方未定は作成順）
   function compareByDue(a, b) {
     const ad = a.data().due || "";
     const bd = b.data().due || "";
@@ -354,7 +553,7 @@
     } else if (bd) {
       return 1;
     }
-    return (a.data().created || 0) - (b.data().created || 0);
+    return (a.data().created || 0) - (b.data().created ?? 0);
   }
 
   function syncOrder() {
@@ -415,6 +614,7 @@
       orderedTodoIds = sortedDocs.map((d) => d.id);
       sortedDocs.forEach((d) => drawTodoRow(id, d));
       syncOrder();
+      checkDueReminders();
     }, showError);
 
     stopFiles = onSnapshot(query(filesOf(id), orderBy("created", "desc")), (snap) => {
@@ -472,9 +672,7 @@
       draggedCompId = null;
       document.querySelectorAll(".drag-over").forEach((el) => el.classList.remove("drag-over"));
     };
-    b.ondragover = (e) => {
-      e.preventDefault();
-    };
+    b.ondragover = (e) => e.preventDefault();
     b.ondrop = async (e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -498,9 +696,7 @@
       e.preventDefault();
       boxEl.classList.add("drag-over");
     };
-    boxEl.ondragleave = () => {
-      boxEl.classList.remove("drag-over");
-    };
+    boxEl.ondragleave = () => boxEl.classList.remove("drag-over");
     boxEl.ondrop = async (e) => {
       e.preventDefault();
       boxEl.classList.remove("drag-over");
@@ -575,8 +771,10 @@
       input.type = type;
       input.className = cls;
       if (isSub && key === "title") input.style.width = "calc(100% - 20px)";
-      input.onchange = () =>
-        updateDoc(ref, { [key]: type === "checkbox" ? input.checked : input.value });
+      input.onchange = async () => {
+        await updateDoc(ref, { [key]: type === "checkbox" ? input.checked : input.value });
+        if (key === "due" || key === "who" || key === "done") checkDueReminders();
+      };
       td.append(input);
       return input;
     };
@@ -631,12 +829,13 @@
         row.orderedSubIds = sortedSubs.map((sd) => sd.id);
         sortedSubs.forEach((sd) => drawSubRow(row, sd));
         syncOrder();
+        checkDueReminders();
       }, showError);
     }
 
     const data = d.data();
     row.done.checked = data.done;
-    row.tr.classList.toggle("done", !!data.done);
+    applyDueColor(row.tr, data.due, data.done);
     for (const key of ["title", "due", "who"]) {
       if (document.activeElement !== row[key]) row[key].value = data[key] ?? "";
     }
@@ -667,7 +866,7 @@
 
     const data = sd.data();
     sRow.done.checked = data.done;
-    sRow.tr.classList.toggle("done", !!data.done);
+    applyDueColor(sRow.tr, data.due, data.done);
     for (const key of ["title", "due", "who"]) {
       if (document.activeElement !== sRow[key]) sRow[key].value = data[key] ?? "";
     }
@@ -754,12 +953,14 @@
     $("login").hidden = !!user;
     $("logout").hidden = !user;
     $("app").hidden = !user;
+    if (reminderTimer) { clearInterval(reminderTimer); reminderTimer = null; }
     if (stopComps) stopComps();
     stopComps = null;
     comps = [];
     select(null);
     if (!user) return;
     renderYearOptions();
+    reminderTimer = setInterval(checkDueReminders, 60 * 60 * 1000);
     stopComps = onSnapshot(query(collection(db, "competitions"), orderBy("created")), (snap) => {
       comps = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
       renderYearOptions();
@@ -770,6 +971,7 @@
       } else {
         select(yearComps[0]?.id ?? null);
       }
+      checkDueReminders();
     }, showError);
   });
 </script>
